@@ -237,9 +237,11 @@ func TestPipeline_SourceRetryAndFatal(t *testing.T) {
 
 	t.Run("permanent error from source is fatal", func(t *testing.T) {
 		sentinel := errors.New("corrupt frame")
+		attempts := 0
 		src := &funcSource[int]{
 			next: func(context.Context) (int, error) {
-				return 0, Permanent(sentinel)
+				attempts++
+				return 0, Permanent(Retryable(sentinel))
 			},
 		}
 		p := New()
@@ -247,6 +249,9 @@ func TestPipeline_SourceRetryAndFatal(t *testing.T) {
 		_, err := Collect(context.Background(), s)
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("want sentinel error, got %v", err)
+		}
+		if attempts != 1 {
+			t.Fatalf("expected 1 attempt without retry, got %d", attempts)
 		}
 	})
 }
@@ -275,4 +280,102 @@ func TestPipeline_PreCanceledContextIngestsNothing(t *testing.T) {
 	if len(got) != 0 || atomic.LoadInt32(&ingested) != 0 {
 		t.Fatalf("expected 0 items ingested, got len=%d ingested=%d", len(got), ingested)
 	}
+}
+
+func TestPipeline_AuditRegressions(t *testing.T) {
+	t.Run("negative buffer reports buffer error directly", func(t *testing.T) {
+		p := New()
+		s := FromSlice(p, "src", []int{1})
+		ToSinkFunc(s, "sink", func(context.Context, int) error { return nil }, Buffer(-1))
+		err := p.Run(context.Background())
+		if !errors.Is(err, ErrInvalidPipeline) || err.Error() == "" {
+			t.Fatalf("want ErrInvalidPipeline, got %v", err)
+		}
+		if err.Error() != `pathway: invalid pipeline: stage "sink" buffer must be >= 0` {
+			t.Fatalf("unexpected error message: %v", err)
+		}
+	})
+
+	t.Run("invalid overflow policy rejected", func(t *testing.T) {
+		p := New()
+		s := FromSlice(p, "src", []int{1})
+		ToSinkFunc(s, "sink", func(context.Context, int) error { return nil }, Overflow(OverflowPolicy(99)))
+		if err := p.Run(context.Background()); !errors.Is(err, ErrInvalidPipeline) {
+			t.Fatalf("want ErrInvalidPipeline, got %v", err)
+		}
+	})
+
+	t.Run("Collect does not collide with user stage named _collect and rejects already-run", func(t *testing.T) {
+		p := New()
+		s := FromSlice(p, "_collect", []int{7, 8})
+		got, err := Collect(context.Background(), s)
+		if err != nil || len(got) != 2 {
+			t.Fatalf("want [7 8], nil; got %v, %v", got, err)
+		}
+		if _, err := Collect(context.Background(), s); !errors.Is(err, ErrAlreadyRun) {
+			t.Fatalf("second Collect: want ErrAlreadyRun, got %v", err)
+		}
+	})
+
+	t.Run("custom sink error after DrainTimeout still returns ErrDrainTimeout", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		started := make(chan struct{})
+		var once sync.Once
+		src := &funcSource[int]{
+			next: func(sctx context.Context) (int, error) {
+				select {
+				case <-sctx.Done():
+					return 0, io.EOF
+				default:
+					return 1, nil
+				}
+			},
+		}
+		p := New(WithDrainTimeout(30 * time.Millisecond))
+		s := FromSource[int](p, "src", src)
+		ToSinkFunc(s, "sink", func(wctx context.Context, _ int) error {
+			once.Do(func() { close(started) })
+			<-wctx.Done()
+			return errors.New("custom driver bad conn") // does NOT wrap context.Canceled
+		}, Buffer(1))
+
+		go func() {
+			<-started
+			cancel()
+		}()
+
+		if err := p.Run(ctx); !errors.Is(err, ErrDrainTimeout) {
+			t.Fatalf("want ErrDrainTimeout, got %v", err)
+		}
+	})
+
+	t.Run("SourceRetry exhaustion is fatal", func(t *testing.T) {
+		sentinel := errors.New("rpc down")
+		src := &funcSource[int]{
+			next: func(context.Context) (int, error) {
+				return 0, Retryable(sentinel)
+			},
+		}
+		p := New()
+		s := FromSource[int](p, "rpc", src, SourceRetry(2, ConstantBackoff(time.Millisecond)))
+		if _, err := Collect(context.Background(), s); !errors.Is(err, sentinel) {
+			t.Fatalf("want sentinel error, got %v", err)
+		}
+	})
+
+	t.Run("Closer.Close error returned on clean run", func(t *testing.T) {
+		closeSentinel := errors.New("flush failed")
+		sink := &closableSink[int]{
+			write: func(context.Context, int) error { return nil },
+			close: func(context.Context) error { return closeSentinel },
+		}
+		p := New()
+		s := FromSlice(p, "src", []int{1})
+		ToSink[int](s, "sink", sink)
+		if err := p.Run(context.Background()); !errors.Is(err, closeSentinel) {
+			t.Fatalf("want closeSentinel, got %v", err)
+		}
+	})
 }

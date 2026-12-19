@@ -9,19 +9,16 @@ func TestQueue_BlockAndDrain(t *testing.T) {
 	q := New[int](2, Block)
 	abort := make(chan struct{})
 
-	if dropped, ok := q.Push(1, abort); dropped || !ok {
-		t.Fatalf("push 1: want (false, true), got (%v, %v)", dropped, ok)
+	if depth, dropped, ok := q.Push(1, abort); depth != 1 || dropped || !ok {
+		t.Fatalf("push 1: want (1, false, true), got (%d, %v, %v)", depth, dropped, ok)
 	}
-	if dropped, ok := q.Push(2, abort); dropped || !ok {
-		t.Fatalf("push 2: want (false, true), got (%v, %v)", dropped, ok)
-	}
-	if q.Len() != 2 {
-		t.Fatalf("len: want 2, got %d", q.Len())
+	if depth, dropped, ok := q.Push(2, abort); depth != 2 || dropped || !ok {
+		t.Fatalf("push 2: want (2, false, true), got (%d, %v, %v)", depth, dropped, ok)
 	}
 
 	pushed3 := make(chan struct{})
 	go func() {
-		if dropped, ok := q.Push(3, abort); dropped || !ok {
+		if _, dropped, ok := q.Push(3, abort); dropped || !ok {
 			t.Errorf("push 3: want (false, true), got (%v, %v)", dropped, ok)
 		}
 		close(pushed3)
@@ -66,7 +63,7 @@ func TestQueue_UnbufferedBlock(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if dropped, ok := q.Push(42, abort); dropped || !ok {
+		if _, dropped, ok := q.Push(42, abort); dropped || !ok {
 			t.Errorf("unbuffered push: want (false, true), got (%v, %v)", dropped, ok)
 		}
 		q.Close()
@@ -89,7 +86,7 @@ func TestQueue_DropOldest(t *testing.T) {
 
 	q.Push(1, abort)
 	q.Push(2, abort)
-	dropped, ok := q.Push(3, abort)
+	_, dropped, ok := q.Push(3, abort)
 	if !dropped || !ok {
 		t.Fatalf("push 3: want (true, true), got (%v, %v)", dropped, ok)
 	}
@@ -114,7 +111,7 @@ func TestQueue_DropNewest(t *testing.T) {
 
 	q.Push(1, abort)
 	q.Push(2, abort)
-	dropped, ok := q.Push(3, abort)
+	_, dropped, ok := q.Push(3, abort)
 	if !dropped || !ok {
 		t.Fatalf("push 3: want (true, true), got (%v, %v)", dropped, ok)
 	}
@@ -140,7 +137,7 @@ func TestQueue_AbortUnblocks(t *testing.T) {
 
 	pushDone := make(chan bool, 1)
 	go func() {
-		_, ok := q.Push(2, abort)
+		_, _, ok := q.Push(2, abort)
 		pushDone <- ok
 	}()
 

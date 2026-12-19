@@ -54,4 +54,13 @@ func TestBackoffFunctions(t *testing.T) {
 			t.Fatalf("attempt %d: want %v, got %v", tc.attempt, tc.want, got)
 		}
 	}
+
+	// Non-power-of-two ratio: 2ms -> 4ms (not 5ms early cap) -> 5ms.
+	odd := ExponentialBackoff(2*time.Millisecond, 5*time.Millisecond)
+	if got := odd(2); got != 4*time.Millisecond {
+		t.Fatalf("odd cap attempt 2: want 4ms, got %v", got)
+	}
+	if got := odd(3); got != 5*time.Millisecond {
+		t.Fatalf("odd cap attempt 3: want 5ms, got %v", got)
+	}
 }
