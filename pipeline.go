@@ -274,6 +274,12 @@ func (p *Pipeline) Run(ctx context.Context) error {
 		obs:          cfg.observer,
 	}
 
+	// If caller's ctx is already cancelled, cancel sources before starting them
+	// so they ingest zero items.
+	if ctx.Err() != nil {
+		cancelSource()
+	}
+
 	// Start in reverse order: sinks -> transforms -> sources so consumers are ready.
 	for i := len(nodes) - 1; i >= 0; i-- {
 		if nodes[i].kind != nodeSource {
@@ -386,6 +392,9 @@ func execStageItem[A, B any](
 		rc.obs.OnProcess(meta, err)
 		if err == nil {
 			return out, true, nil
+		}
+		if rc.workCtx.Err() != nil && errors.Is(err, rc.workCtx.Err()) {
+			return zero, false, rc.workCtx.Err()
 		}
 
 		if isRetryable(err) {

@@ -47,6 +47,15 @@ func Batch[T any](
 			if maxSize < 1 {
 				return fmt.Errorf("%w: batch stage %q maxSize must be >= 1", ErrInvalidPipeline, name)
 			}
+			if cfg.workers > 1 {
+				return fmt.Errorf("%w: batch stage %q does not support Workers > 1", ErrInvalidPipeline, name)
+			}
+			if cfg.maxRetries > 0 {
+				return fmt.Errorf("%w: batch stage %q does not support Retry", ErrInvalidPipeline, name)
+			}
+			if cfg.dlq != nil {
+				return fmt.Errorf("%w: batch stage %q does not support DLQ", ErrInvalidPipeline, name)
+			}
 			return validateStageConfig(name, cfg, inputType)
 		},
 		start: func(rc *runContext) {

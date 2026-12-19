@@ -73,8 +73,12 @@ func (q *edgeQueue[T]) Push(item T, abort <-chan struct{}) (bool, bool) {
 			tail := (q.head + q.count) % q.capacity
 			q.buf[tail] = item
 			q.count++
+			hasSpace := q.count < q.capacity
 			q.mu.Unlock()
 			signalNonBlocking(q.notEmpty)
+			if hasSpace {
+				signalNonBlocking(q.notFull)
+			}
 			return false, true
 		}
 

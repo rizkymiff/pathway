@@ -220,3 +220,47 @@ func TestStage_PanicRecovery(t *testing.T) {
 		t.Fatalf("expected recovered panic error mentioning stage 'explode', got %v", err)
 	}
 }
+
+func TestStage_AbortDoesNotTriggerRetryOrDLQ(t *testing.T) {
+	obs := &recordingObserver{}
+	p := New(WithObserver(obs), WithDrainTimeout(30*time.Millisecond))
+
+	dlqCalled := int32(0)
+	started := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	src := FromSlice(p, "raw", []int{1})
+	mapped := Map(src, "slow", func(wctx context.Context, _ int) (int, error) {
+		close(started)
+		<-wctx.Done()
+		return 0, Permanent(wctx.Err())
+	},
+		Retry(3, ConstantBackoff(time.Millisecond)),
+		DLQ(func(context.Context, int, error, Meta) error {
+			atomic.AddInt32(&dlqCalled, 1)
+			return nil
+		}),
+	)
+
+	ToSinkFunc(mapped, "sink", func(context.Context, int) error { return nil })
+
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	err := p.Run(ctx)
+	if !errors.Is(err, ErrDrainTimeout) {
+		t.Fatalf("want ErrDrainTimeout, got %v", err)
+	}
+	if atomic.LoadInt32(&dlqCalled) != 0 {
+		t.Fatalf("DLQ must not be called on shutdown cancellation, called %d times", dlqCalled)
+	}
+	obs.mu.Lock()
+	dlqs, retries := obs.dlqs, obs.retries
+	obs.mu.Unlock()
+	if dlqs != 0 || retries != 0 {
+		t.Fatalf("expected 0 DLQ and 0 retry events on abort, got dlqs=%d retries=%d", dlqs, retries)
+	}
+}

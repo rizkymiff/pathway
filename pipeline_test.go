@@ -250,3 +250,29 @@ func TestPipeline_SourceRetryAndFatal(t *testing.T) {
 		}
 	})
 }
+
+func TestPipeline_PreCanceledContextIngestsNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	var ingested int32
+	src := &funcSource[int]{
+		next: func(sctx context.Context) (int, error) {
+			if sctx.Err() != nil {
+				return 0, io.EOF
+			}
+			atomic.AddInt32(&ingested, 1)
+			return 1, nil
+		},
+	}
+
+	p := New()
+	s := FromSource[int](p, "src", src)
+	got, err := Collect(ctx, s)
+	if err != nil {
+		t.Fatalf("want nil on pre-cancelled context, got %v", err)
+	}
+	if len(got) != 0 || atomic.LoadInt32(&ingested) != 0 {
+		t.Fatalf("expected 0 items ingested, got len=%d ingested=%d", len(got), ingested)
+	}
+}

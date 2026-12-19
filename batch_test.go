@@ -115,3 +115,24 @@ func TestBatch_InvalidMaxSize(t *testing.T) {
 		t.Fatalf("want ErrInvalidPipeline, got %v", err)
 	}
 }
+
+func TestBatch_RejectsUnsupportedOptions(t *testing.T) {
+	cases := []struct {
+		name string
+		opt  StageOption
+	}{
+		{"workers > 1", Workers(2)},
+		{"retry", Retry(2, ConstantBackoff(time.Millisecond))},
+		{"dlq", DLQ(func(context.Context, int, error, Meta) error { return nil })},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New()
+			src := FromSlice(p, "nums", []int{1})
+			batched := Batch(src, "batch", 2, 0, tc.opt)
+			if _, err := Collect(context.Background(), batched); !errors.Is(err, ErrInvalidPipeline) {
+				t.Fatalf("%s: want ErrInvalidPipeline, got %v", tc.name, err)
+			}
+		})
+	}
+}

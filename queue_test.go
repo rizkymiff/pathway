@@ -161,3 +161,40 @@ func TestEdgeQueue_AbortUnblocks(t *testing.T) {
 		t.Fatal("expected blocked Pop to return ok=false on abort")
 	}
 }
+
+func TestEdgeQueue_MultiProducerNotFullCascade(t *testing.T) {
+	q := newEdgeQueue[int](2, Block)
+	abort := make(chan struct{})
+
+	q.Push(1, abort)
+	q.Push(2, abort)
+
+	// Block two producers while queue is full.
+	p1Done := make(chan struct{})
+	p2Done := make(chan struct{})
+	go func() {
+		q.Push(3, abort)
+		close(p1Done)
+	}()
+	go func() {
+		q.Push(4, abort)
+		close(p2Done)
+	}()
+
+	time.Sleep(15 * time.Millisecond)
+
+	// Pop both items rapidly so notFull signals coalesce into a single buffered token.
+	q.Pop(abort)
+	q.Pop(abort)
+
+	// Both producers must unblock without requiring a 3rd Pop.
+	timeout := time.After(300 * time.Millisecond)
+	for _, ch := range []chan struct{}{p1Done, p2Done} {
+		select {
+		case <-ch:
+		case <-timeout:
+			close(abort)
+			t.Fatal("second blocked producer stalled due to missed notFull cascade wakeup")
+		}
+	}
+}
