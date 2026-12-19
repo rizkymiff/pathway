@@ -79,7 +79,7 @@ func ExponentialBackoff(initial, max time.Duration) BackoffFunc {
 		}
 		d := initial
 		for i := 1; i < attempt; i++ {
-			if d >= max/2 {
+			if d > max/2 {
 				return max
 			}
 			d *= 2

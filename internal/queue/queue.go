@@ -61,16 +61,16 @@ func signalNonBlocking(ch chan struct{}) {
 }
 
 // Push enqueues item according to the queue's Policy.
-// Returns (dropped, ok). ok is false only if the queue is closed or abort fired.
-func (q *Queue[T]) Push(item T, abort <-chan struct{}) (bool, bool) {
+// Returns (depth, dropped, ok). ok is false only if the queue is closed or abort fired.
+func (q *Queue[T]) Push(item T, abort <-chan struct{}) (int, bool, bool) {
 	if q.capacity == 0 {
 		select {
 		case <-abort:
-			return false, false
+			return 0, false, false
 		case <-q.closedCh:
-			return false, false
+			return 0, false, false
 		case q.unbuf <- item:
-			return false, true
+			return 0, false, true
 		}
 	}
 
@@ -78,41 +78,44 @@ func (q *Queue[T]) Push(item T, abort <-chan struct{}) (bool, bool) {
 		q.mu.Lock()
 		if q.closed {
 			q.mu.Unlock()
-			return false, false
+			return 0, false, false
 		}
 
 		if q.count < q.capacity {
 			tail := (q.head + q.count) % q.capacity
 			q.buf[tail] = item
 			q.count++
+			depth := q.count
 			hasSpace := q.count < q.capacity
 			q.mu.Unlock()
 			signalNonBlocking(q.notEmpty)
 			if hasSpace {
 				signalNonBlocking(q.notFull)
 			}
-			return false, true
+			return depth, false, true
 		}
 
 		switch q.policy {
 		case DropNewest:
+			depth := q.count
 			q.mu.Unlock()
-			return true, true
+			return depth, true, true
 		case DropOldest:
 			q.buf[q.head] = item
 			q.head = (q.head + 1) % q.capacity
+			depth := q.count
 			q.mu.Unlock()
 			signalNonBlocking(q.notEmpty)
-			return true, true
+			return depth, true, true
 		}
 
 		q.mu.Unlock()
 
 		select {
 		case <-abort:
-			return false, false
+			return 0, false, false
 		case <-q.closedCh:
-			return false, false
+			return 0, false, false
 		case <-q.notFull:
 		}
 	}
@@ -121,39 +124,8 @@ func (q *Queue[T]) Push(item T, abort <-chan struct{}) (bool, bool) {
 // Pop removes and returns the oldest item and the remaining queue depth.
 // Returns ok=false when closed and empty, or when abort fires.
 func (q *Queue[T]) Pop(abort <-chan struct{}) (T, int, bool) {
-	var zero T
-	if q.capacity == 0 {
-		select {
-		case <-abort:
-			return zero, 0, false
-		case item := <-q.unbuf:
-			return item, 0, true
-		case <-q.closedCh:
-			select {
-			case item := <-q.unbuf:
-				return item, 0, true
-			default:
-				return zero, 0, false
-			}
-		}
-	}
-
-	for {
-		item, depth, popped, closed := q.tryPop()
-		if popped {
-			return item, depth, true
-		}
-		if closed {
-			return zero, 0, false
-		}
-
-		select {
-		case <-abort:
-			return zero, 0, false
-		case <-q.notEmpty:
-		case <-q.closedCh:
-		}
-	}
+	item, depth, popped, _ := q.PopOrTimer(abort, nil)
+	return item, depth, popped
 }
 
 // PopOrTimer removes an item if available or waits until an item arrives,

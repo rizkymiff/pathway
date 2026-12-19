@@ -131,14 +131,14 @@ func (s *Stream[T]) consumerCount() int {
 func (s *Stream[T]) emit(rc *runContext, item T) bool {
 	for i := range s.consumers {
 		edge := &s.consumers[i]
-		dropped, ok := edge.queue.Push(item, rc.abortCh)
+		depth, dropped, ok := edge.queue.Push(item, rc.abortCh)
 		if !ok {
 			return false
 		}
 		if dropped {
 			rc.obs.OnDrop(edge.stageName, edge.policy)
 		} else {
-			rc.obs.OnEnqueue(edge.stageName, edge.queue.Len())
+			rc.obs.OnEnqueue(edge.stageName, depth)
 		}
 	}
 	return true
@@ -170,8 +170,8 @@ func (rc *runContext) fail(err error) {
 	if err == nil {
 		return
 	}
-	// If drain already timed out, suppress secondary cancellation errors.
-	if atomic.LoadInt32(&rc.drainTimedOut) == 1 && errors.Is(err, context.Canceled) {
+	// Once drain has timed out, preserve ErrDrainTimeout over any teardown errors.
+	if atomic.LoadInt32(&rc.drainTimedOut) == 1 {
 		return
 	}
 	rc.fatalOnce.Do(func() {
@@ -220,7 +220,9 @@ func (p *Pipeline) validateLocked() error {
 				return err
 			}
 		}
+	}
 
+	for _, n := range p.nodes {
 		if n.kind != nodeSink && (n.hasDownstream == nil || !n.hasDownstream()) {
 			return fmt.Errorf("%w: stage %q has no downstream consumer or sink", ErrInvalidPipeline, n.name)
 		}
@@ -241,6 +243,9 @@ func validateStageConfig(name string, cfg stageConfig, inputType reflect.Type) e
 	}
 	if cfg.buffer < 0 {
 		return fmt.Errorf("%w: stage %q buffer must be >= 0", ErrInvalidPipeline, name)
+	}
+	if cfg.overflow != Block && cfg.overflow != DropOldest && cfg.overflow != DropNewest {
+		return fmt.Errorf("%w: stage %q invalid overflow policy %d", ErrInvalidPipeline, name, cfg.overflow)
 	}
 	if cfg.buffer == 0 && cfg.overflow != Block {
 		return fmt.Errorf("%w: stage %q buffer(0) is only valid with Overflow(Block)", ErrInvalidPipeline, name)
@@ -410,6 +415,11 @@ func execStageItem[A, B any](
 			return zero, false, rc.workCtx.Err()
 		}
 
+		// Permanent takes precedence over Retryable so callers can override transient errors.
+		if isPermanent(err) {
+			return zero, false, routeDLQ(rc, cfg.dlq, item, err, meta)
+		}
+
 		if isRetryable(err) {
 			if attempt < maxAttempts {
 				delay := backoff(attempt)
@@ -419,26 +429,7 @@ func execStageItem[A, B any](
 				}
 				continue
 			}
-			// Retries exhausted: route to DLQ if configured, else fatal.
-			if cfg.dlq != nil {
-				rc.obs.OnDLQ(meta, err)
-				if dlqErr := cfg.dlq.invoke(rc.workCtx, item, err, meta); dlqErr != nil {
-					return zero, false, dlqErr
-				}
-				return zero, false, nil
-			}
-			return zero, false, err
-		}
-
-		if isPermanent(err) {
-			if cfg.dlq != nil {
-				rc.obs.OnDLQ(meta, err)
-				if dlqErr := cfg.dlq.invoke(rc.workCtx, item, err, meta); dlqErr != nil {
-					return zero, false, dlqErr
-				}
-				return zero, false, nil
-			}
-			return zero, false, err
+			return zero, false, routeDLQ(rc, cfg.dlq, item, err, meta)
 		}
 
 		// Unclassified error is fatal by default.
@@ -446,6 +437,14 @@ func execStageItem[A, B any](
 	}
 
 	return zero, false, nil
+}
+
+func routeDLQ[T any](rc *runContext, dlq *dlqBinding, item T, err error, meta Meta) error {
+	if dlq == nil {
+		return err
+	}
+	rc.obs.OnDLQ(meta, err)
+	return dlq.invoke(rc.workCtx, item, err, meta)
 }
 
 // FromSource registers a Source[T] on p and returns its typed output Stream[T].
@@ -611,9 +610,6 @@ func ToSink[T any](in *Stream[T], name string, sink Sink[T], opts ...StageOption
 		kind:   nodeSink,
 		closer: closer,
 		validate: func() error {
-			if in == nil {
-				return fmt.Errorf("%w: sink %q input stream must not be nil", ErrInvalidPipeline, name)
-			}
 			if sink == nil {
 				return fmt.Errorf("%w: sink %q must not be nil", ErrInvalidPipeline, name)
 			}
@@ -664,9 +660,17 @@ func Collect[T any](ctx context.Context, in *Stream[T]) ([]T, error) {
 	if in == nil || in.pipeline == nil {
 		return nil, fmt.Errorf("%w: collect input stream must not be nil", ErrInvalidPipeline)
 	}
+	in.pipeline.mu.Lock()
+	if in.pipeline.ran {
+		in.pipeline.mu.Unlock()
+		return nil, ErrAlreadyRun
+	}
+	sinkName := fmt.Sprintf("_collect#%d", len(in.pipeline.nodes))
+	in.pipeline.mu.Unlock()
+
 	var mu sync.Mutex
 	var out []T
-	ToSinkFunc(in, "_collect", func(_ context.Context, v T) error {
+	ToSinkFunc(in, sinkName, func(_ context.Context, v T) error {
 		mu.Lock()
 		out = append(out, v)
 		mu.Unlock()

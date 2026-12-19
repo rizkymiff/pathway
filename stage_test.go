@@ -264,3 +264,38 @@ func TestStage_AbortDoesNotTriggerRetryOrDLQ(t *testing.T) {
 		t.Fatalf("expected 0 DLQ and 0 retry events on abort, got dlqs=%d retries=%d", dlqs, retries)
 	}
 }
+
+func TestStage_PermanentPrecedenceAndDLQFailure(t *testing.T) {
+	t.Run("Permanent wrapping Retryable skips retries", func(t *testing.T) {
+		p := New()
+		var attempts int
+		src := FromSlice(p, "raw", []int{1})
+		mapped := Map(src, "work", func(context.Context, int) (int, error) {
+			attempts++
+			return 0, Permanent(Retryable(errors.New("override to poison")))
+		},
+			Retry(3, ConstantBackoff(time.Millisecond)),
+			DLQ(func(context.Context, int, error, Meta) error { return nil }),
+		)
+		if _, err := Collect(context.Background(), mapped); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if attempts != 1 {
+			t.Fatalf("want 1 attempt (no retry), got %d", attempts)
+		}
+	})
+
+	t.Run("DLQ handler error is fatal", func(t *testing.T) {
+		dlqErr := errors.New("dlq broker unreachable")
+		p := New()
+		src := FromSlice(p, "raw", []int{1})
+		mapped := Map(src, "work", func(context.Context, int) (int, error) {
+			return 0, Permanent(errors.New("bad item"))
+		},
+			DLQ(func(context.Context, int, error, Meta) error { return dlqErr }),
+		)
+		if _, err := Collect(context.Background(), mapped); !errors.Is(err, dlqErr) {
+			t.Fatalf("want dlqErr, got %v", err)
+		}
+	})
+}

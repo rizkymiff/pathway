@@ -43,9 +43,6 @@ func Batch[T any](
 		kind:          nodeTransform,
 		hasDownstream: func() bool { return out.consumerCount() > 0 },
 		validate: func() error {
-			if in == nil {
-				return fmt.Errorf("%w: batch stage %q input stream must not be nil", ErrInvalidPipeline, name)
-			}
 			if maxSize < 1 {
 				return fmt.Errorf("%w: batch stage %q maxSize must be >= 1", ErrInvalidPipeline, name)
 			}
@@ -89,8 +86,18 @@ func Batch[T any](
 						return true
 					}
 					stopTimer()
-					emitted := batch
-					batch = make([]T, 0, maxSize)
+					var emitted []T
+					if len(batch) < maxSize/2 {
+						emitted = append([]T(nil), batch...)
+						var zero T
+						for i := range batch {
+							batch[i] = zero
+						}
+						batch = batch[:0]
+					} else {
+						emitted = batch
+						batch = make([]T, 0, maxSize)
+					}
 					return out.emit(rc, emitted)
 				}
 
@@ -104,8 +111,11 @@ func Batch[T any](
 						return
 					}
 					if !popped {
-						// Timer fired: clear timerC and flush open batch.
+						// Timer fired: skip flush if pipeline already aborted.
 						timerC = nil
+						if rc.workCtx.Err() != nil {
+							return
+						}
 						if !flush() {
 							return
 						}
