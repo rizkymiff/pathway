@@ -519,7 +519,7 @@ func FromSource[T any](p *Pipeline, name string, src Source[T], opts ...SourceOp
 							Duration: time.Since(start),
 						}
 						rc.obs.OnProcess(meta, err)
-						if isRetryable(err) && attempt < maxAttempts {
+						if !isPermanent(err) && isRetryable(err) && attempt < maxAttempts {
 							delay := backoff(attempt)
 							rc.obs.OnRetry(meta, err, delay)
 							if !sleepWithContext(rc.sourceCtx, delay) {

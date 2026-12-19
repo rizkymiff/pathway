@@ -237,9 +237,11 @@ func TestPipeline_SourceRetryAndFatal(t *testing.T) {
 
 	t.Run("permanent error from source is fatal", func(t *testing.T) {
 		sentinel := errors.New("corrupt frame")
+		attempts := 0
 		src := &funcSource[int]{
 			next: func(context.Context) (int, error) {
-				return 0, Permanent(sentinel)
+				attempts++
+				return 0, Permanent(Retryable(sentinel))
 			},
 		}
 		p := New()
@@ -247,6 +249,9 @@ func TestPipeline_SourceRetryAndFatal(t *testing.T) {
 		_, err := Collect(context.Background(), s)
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("want sentinel error, got %v", err)
+		}
+		if attempts != 1 {
+			t.Fatalf("expected 1 attempt without retry, got %d", attempts)
 		}
 	})
 }

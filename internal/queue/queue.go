@@ -194,17 +194,6 @@ func (q *Queue[T]) tryPop() (T, int, bool, bool) {
 	return zero, 0, false, closed
 }
 
-// Len returns the current number of queued items.
-func (q *Queue[T]) Len() int {
-	if q.capacity == 0 {
-		return 0
-	}
-	q.mu.Lock()
-	n := q.count
-	q.mu.Unlock()
-	return n
-}
-
 // Close marks the queue as closed. Remaining buffered items can still be drained via Pop.
 func (q *Queue[T]) Close() {
 	q.closeOnce.Do(func() {

@@ -15,9 +15,6 @@ func TestQueue_BlockAndDrain(t *testing.T) {
 	if depth, dropped, ok := q.Push(2, abort); depth != 2 || dropped || !ok {
 		t.Fatalf("push 2: want (2, false, true), got (%d, %v, %v)", depth, dropped, ok)
 	}
-	if q.Len() != 2 {
-		t.Fatalf("len: want 2, got %d", q.Len())
-	}
 
 	pushed3 := make(chan struct{})
 	go func() {
