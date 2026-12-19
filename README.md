@@ -109,6 +109,22 @@ func (metricsObserver) OnDrop(stage string, p pathway.OverflowPolicy) { /* count
 
 ---
 
+## Examples
+
+Runnable end-to-end examples live under [`examples/`](./examples):
+
+- [`examples/webhook`](./examples/webhook/main.go) — Payment / H2H webhook ingestion with signature verification, retry/DLQ, ledger batching, and fan-out (`Block` + `DropOldest`).
+- [`examples/cdc`](./examples/cdc/main.go) — CDC / outbox relay with `SourceRetry`, enrichment, time+size bulk windowing, and graceful `Closer` shutdown.
+- [`examples/telemetry`](./examples/telemetry/main.go) — High-throughput packet fan-out combining `Block` (audit), `DropOldest` (metrics), and `DropNewest` (debug sampler).
+
+```bash
+go run ./examples/webhook
+go run ./examples/cdc
+go run ./examples/telemetry
+```
+
+---
+
 ## License
 
 MIT © [Achmad Miftahul Rizqi](https://github.com/rizkymiff)
