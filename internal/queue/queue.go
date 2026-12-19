@@ -1,13 +1,24 @@
-package pathway
+package queue
 
 import (
 	"sync"
 	"time"
 )
 
-type edgeQueue[T any] struct {
+// Policy defines how a bounded queue behaves when full.
+type Policy int
+
+const (
+	Block Policy = iota
+	DropOldest
+	DropNewest
+)
+
+// Queue is a bounded, concurrency-safe FIFO queue supporting Block, DropOldest,
+// and DropNewest overflow policies, plus abortable blocking operations.
+type Queue[T any] struct {
 	capacity int
-	policy   OverflowPolicy
+	policy   Policy
 
 	// Unbuffered (capacity == 0, Block) fast path.
 	unbuf chan T
@@ -25,8 +36,9 @@ type edgeQueue[T any] struct {
 	closedCh  chan struct{}
 }
 
-func newEdgeQueue[T any](capacity int, policy OverflowPolicy) *edgeQueue[T] {
-	q := &edgeQueue[T]{
+// New creates a bounded Queue with the given capacity and overflow policy.
+func New[T any](capacity int, policy Policy) *Queue[T] {
+	q := &Queue[T]{
 		capacity: capacity,
 		policy:   policy,
 		closedCh: make(chan struct{}),
@@ -48,9 +60,9 @@ func signalNonBlocking(ch chan struct{}) {
 	}
 }
 
-// Push enqueues item according to the queue's OverflowPolicy.
+// Push enqueues item according to the queue's Policy.
 // Returns (dropped, ok). ok is false only if the queue is closed or abort fired.
-func (q *edgeQueue[T]) Push(item T, abort <-chan struct{}) (bool, bool) {
+func (q *Queue[T]) Push(item T, abort <-chan struct{}) (bool, bool) {
 	if q.capacity == 0 {
 		select {
 		case <-abort:
@@ -87,7 +99,6 @@ func (q *edgeQueue[T]) Push(item T, abort <-chan struct{}) (bool, bool) {
 			q.mu.Unlock()
 			return true, true
 		case DropOldest:
-			// Overwrite oldest element at head and advance head.
 			q.buf[q.head] = item
 			q.head = (q.head + 1) % q.capacity
 			q.mu.Unlock()
@@ -97,7 +108,6 @@ func (q *edgeQueue[T]) Push(item T, abort <-chan struct{}) (bool, bool) {
 
 		q.mu.Unlock()
 
-		// Block until space frees up, queue closes, or abort fires.
 		select {
 		case <-abort:
 			return false, false
@@ -110,7 +120,7 @@ func (q *edgeQueue[T]) Push(item T, abort <-chan struct{}) (bool, bool) {
 
 // Pop removes and returns the oldest item and the remaining queue depth.
 // Returns ok=false when closed and empty, or when abort fires.
-func (q *edgeQueue[T]) Pop(abort <-chan struct{}) (T, int, bool) {
+func (q *Queue[T]) Pop(abort <-chan struct{}) (T, int, bool) {
 	var zero T
 	if q.capacity == 0 {
 		select {
@@ -119,7 +129,6 @@ func (q *edgeQueue[T]) Pop(abort <-chan struct{}) (T, int, bool) {
 		case item := <-q.unbuf:
 			return item, 0, true
 		case <-q.closedCh:
-			// Check once if a handoff is simultaneously ready.
 			select {
 			case item := <-q.unbuf:
 				return item, 0, true
@@ -150,7 +159,7 @@ func (q *edgeQueue[T]) Pop(abort <-chan struct{}) (T, int, bool) {
 // PopOrTimer removes an item if available or waits until an item arrives,
 // timerC fires (nil when inactive), queue closes, or abort fires.
 // Returns (item, depth, popped, closedOrAborted).
-func (q *edgeQueue[T]) PopOrTimer(abort <-chan struct{}, timerC <-chan time.Time) (T, int, bool, bool) {
+func (q *Queue[T]) PopOrTimer(abort <-chan struct{}, timerC <-chan time.Time) (T, int, bool, bool) {
 	var zero T
 	if q.capacity == 0 {
 		select {
@@ -190,7 +199,7 @@ func (q *edgeQueue[T]) PopOrTimer(abort <-chan struct{}, timerC <-chan time.Time
 	}
 }
 
-func (q *edgeQueue[T]) tryPop() (T, int, bool, bool) {
+func (q *Queue[T]) tryPop() (T, int, bool, bool) {
 	var zero T
 	q.mu.Lock()
 	if q.count > 0 {
@@ -214,7 +223,7 @@ func (q *edgeQueue[T]) tryPop() (T, int, bool, bool) {
 }
 
 // Len returns the current number of queued items.
-func (q *edgeQueue[T]) Len() int {
+func (q *Queue[T]) Len() int {
 	if q.capacity == 0 {
 		return 0
 	}
@@ -225,7 +234,7 @@ func (q *edgeQueue[T]) Len() int {
 }
 
 // Close marks the queue as closed. Remaining buffered items can still be drained via Pop.
-func (q *edgeQueue[T]) Close() {
+func (q *Queue[T]) Close() {
 	q.closeOnce.Do(func() {
 		if q.capacity > 0 {
 			q.mu.Lock()

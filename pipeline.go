@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/rizkymiff/pathway/internal/queue"
 )
 
 // Source produces items of type T until it returns io.EOF or an error.
@@ -81,7 +83,7 @@ func (p *Pipeline) registerNode(n *pipelineNode) {
 type consumerEdge[T any] struct {
 	stageName string
 	policy    OverflowPolicy
-	queue     *edgeQueue[T]
+	queue     *queue.Queue[T]
 }
 
 // Stream is a typed handle representing the output of a source or transform stage.
@@ -96,8 +98,19 @@ func newStream[T any](p *Pipeline) *Stream[T] {
 	return &Stream[T]{pipeline: p}
 }
 
-func (s *Stream[T]) addConsumer(stageName string, capacity int, policy OverflowPolicy) *edgeQueue[T] {
-	q := newEdgeQueue[T](capacity, policy)
+func toQueuePolicy(p OverflowPolicy) queue.Policy {
+	switch p {
+	case DropOldest:
+		return queue.DropOldest
+	case DropNewest:
+		return queue.DropNewest
+	default:
+		return queue.Block
+	}
+}
+
+func (s *Stream[T]) addConsumer(stageName string, capacity int, policy OverflowPolicy) *queue.Queue[T] {
+	q := queue.New[T](capacity, toQueuePolicy(policy))
 	s.mu.Lock()
 	s.consumers = append(s.consumers, consumerEdge[T]{
 		stageName: stageName,
@@ -582,7 +595,7 @@ func ToSink[T any](in *Stream[T], name string, sink Sink[T], opts ...StageOption
 		}
 	}
 
-	var inQ *edgeQueue[T]
+	var inQ *queue.Queue[T]
 	if in != nil && cfg.buffer >= 0 {
 		inQ = in.addConsumer(name, cfg.buffer, cfg.overflow)
 	}

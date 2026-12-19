@@ -1,12 +1,12 @@
-package pathway
+package queue
 
 import (
 	"testing"
 	"time"
 )
 
-func TestEdgeQueue_BlockAndDrain(t *testing.T) {
-	q := newEdgeQueue[int](2, Block)
+func TestQueue_BlockAndDrain(t *testing.T) {
+	q := New[int](2, Block)
 	abort := make(chan struct{})
 
 	if dropped, ok := q.Push(1, abort); dropped || !ok {
@@ -59,8 +59,8 @@ func TestEdgeQueue_BlockAndDrain(t *testing.T) {
 	}
 }
 
-func TestEdgeQueue_UnbufferedBlock(t *testing.T) {
-	q := newEdgeQueue[int](0, Block)
+func TestQueue_UnbufferedBlock(t *testing.T) {
+	q := New[int](0, Block)
 	abort := make(chan struct{})
 
 	done := make(chan struct{})
@@ -83,8 +83,8 @@ func TestEdgeQueue_UnbufferedBlock(t *testing.T) {
 	}
 }
 
-func TestEdgeQueue_DropOldest(t *testing.T) {
-	q := newEdgeQueue[int](2, DropOldest)
+func TestQueue_DropOldest(t *testing.T) {
+	q := New[int](2, DropOldest)
 	abort := make(chan struct{})
 
 	q.Push(1, abort)
@@ -108,8 +108,8 @@ func TestEdgeQueue_DropOldest(t *testing.T) {
 	}
 }
 
-func TestEdgeQueue_DropNewest(t *testing.T) {
-	q := newEdgeQueue[int](2, DropNewest)
+func TestQueue_DropNewest(t *testing.T) {
+	q := New[int](2, DropNewest)
 	abort := make(chan struct{})
 
 	q.Push(1, abort)
@@ -133,8 +133,8 @@ func TestEdgeQueue_DropNewest(t *testing.T) {
 	}
 }
 
-func TestEdgeQueue_AbortUnblocks(t *testing.T) {
-	q := newEdgeQueue[int](1, Block)
+func TestQueue_AbortUnblocks(t *testing.T) {
+	q := New[int](1, Block)
 	abort := make(chan struct{})
 	q.Push(1, abort)
 
@@ -144,7 +144,7 @@ func TestEdgeQueue_AbortUnblocks(t *testing.T) {
 		pushDone <- ok
 	}()
 
-	q2 := newEdgeQueue[int](1, Block)
+	q2 := New[int](1, Block)
 	popDone := make(chan bool, 1)
 	go func() {
 		_, _, ok := q2.Pop(abort)
@@ -162,14 +162,13 @@ func TestEdgeQueue_AbortUnblocks(t *testing.T) {
 	}
 }
 
-func TestEdgeQueue_MultiProducerNotFullCascade(t *testing.T) {
-	q := newEdgeQueue[int](2, Block)
+func TestQueue_MultiProducerNotFullCascade(t *testing.T) {
+	q := New[int](2, Block)
 	abort := make(chan struct{})
 
 	q.Push(1, abort)
 	q.Push(2, abort)
 
-	// Block two producers while queue is full.
 	p1Done := make(chan struct{})
 	p2Done := make(chan struct{})
 	go func() {
@@ -182,12 +181,9 @@ func TestEdgeQueue_MultiProducerNotFullCascade(t *testing.T) {
 	}()
 
 	time.Sleep(15 * time.Millisecond)
-
-	// Pop both items rapidly so notFull signals coalesce into a single buffered token.
 	q.Pop(abort)
 	q.Pop(abort)
 
-	// Both producers must unblock without requiring a 3rd Pop.
 	timeout := time.After(300 * time.Millisecond)
 	for _, ch := range []chan struct{}{p1Done, p2Done} {
 		select {

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"reflect"
 	"time"
+
+	"github.com/rizkymiff/pathway/internal/queue"
 )
 
 // Batch groups incoming items from in into slices of up to maxSize items,
@@ -25,7 +27,7 @@ func Batch[T any](
 	}
 
 	var p *Pipeline
-	var inQ *edgeQueue[T]
+	var inQ *queue.Queue[T]
 	if in != nil {
 		p = in.pipeline
 		if cfg.buffer >= 0 {

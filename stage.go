@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"reflect"
 	"sync/atomic"
+
+	"github.com/rizkymiff/pathway/internal/queue"
 )
 
 // Map attaches a typed transform stage A -> B to in and returns the resulting Stream[B].
@@ -22,7 +24,7 @@ func Map[A, B any](
 	}
 
 	var p *Pipeline
-	var inQ *edgeQueue[A]
+	var inQ *queue.Queue[A]
 	if in != nil {
 		p = in.pipeline
 		if cfg.buffer >= 0 {
@@ -101,7 +103,7 @@ func Filter[T any](
 	}
 
 	var p *Pipeline
-	var inQ *edgeQueue[T]
+	var inQ *queue.Queue[T]
 	if in != nil {
 		p = in.pipeline
 		if cfg.buffer >= 0 {
