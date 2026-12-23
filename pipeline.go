@@ -80,6 +80,26 @@ func (p *Pipeline) registerNode(n *pipelineNode) {
 	p.mu.Unlock()
 }
 
+func (p *Pipeline) uniqueNodeNameLocked(base string) string {
+	exists := func(name string) bool {
+		for _, n := range p.nodes {
+			if n.name == name {
+				return true
+			}
+		}
+		return false
+	}
+	if !exists(base) {
+		return base
+	}
+	for i := 1; ; i++ {
+		name := fmt.Sprintf("%s#%d", base, i)
+		if !exists(name) {
+			return name
+		}
+	}
+}
+
 type consumerEdge[T any] struct {
 	stageName string
 	policy    OverflowPolicy
@@ -585,15 +605,7 @@ func FromSlice[T any](p *Pipeline, name string, items []T) *Stream[T] {
 	return FromSource[T](p, name, &sliceSource[T]{items: items})
 }
 
-// ToSink attaches a Sink[T] to in using the provided StageOptions.
-func ToSink[T any](in *Stream[T], name string, sink Sink[T], opts ...StageOption) {
-	cfg := defaultStageConfig()
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&cfg)
-		}
-	}
-
+func newSinkNode[T any](in *Stream[T], name string, sink Sink[T], cfg stageConfig) *pipelineNode {
 	var inQ *queue.Queue[T]
 	if in != nil && cfg.buffer >= 0 {
 		inQ = in.addConsumer(name, cfg.buffer, cfg.overflow)
@@ -605,7 +617,7 @@ func ToSink[T any](in *Stream[T], name string, sink Sink[T], opts ...StageOption
 	}
 
 	inputType := reflect.TypeOf((*T)(nil)).Elem()
-	node := &pipelineNode{
+	return &pipelineNode{
 		name:   name,
 		kind:   nodeSink,
 		closer: closer,
@@ -639,7 +651,18 @@ func ToSink[T any](in *Stream[T], name string, sink Sink[T], opts ...StageOption
 			}
 		},
 	}
+}
 
+// ToSink attaches a Sink[T] to in using the provided StageOptions.
+func ToSink[T any](in *Stream[T], name string, sink Sink[T], opts ...StageOption) {
+	cfg := defaultStageConfig()
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	node := newSinkNode(in, name, sink, cfg)
 	if in != nil && in.pipeline != nil {
 		in.pipeline.registerNode(node)
 	}
@@ -660,22 +683,24 @@ func Collect[T any](ctx context.Context, in *Stream[T]) ([]T, error) {
 	if in == nil || in.pipeline == nil {
 		return nil, fmt.Errorf("%w: collect input stream must not be nil", ErrInvalidPipeline)
 	}
-	in.pipeline.mu.Lock()
-	if in.pipeline.ran {
-		in.pipeline.mu.Unlock()
-		return nil, ErrAlreadyRun
-	}
-	sinkName := fmt.Sprintf("_collect#%d", len(in.pipeline.nodes))
-	in.pipeline.mu.Unlock()
-
 	var mu sync.Mutex
 	var out []T
-	ToSinkFunc(in, sinkName, func(_ context.Context, v T) error {
+	var sink Sink[T] = SinkFunc[T](func(_ context.Context, v T) error {
 		mu.Lock()
 		out = append(out, v)
 		mu.Unlock()
 		return nil
 	})
+
+	in.pipeline.mu.Lock()
+	if in.pipeline.ran {
+		in.pipeline.mu.Unlock()
+		return nil, ErrAlreadyRun
+	}
+	sinkName := in.pipeline.uniqueNodeNameLocked("_collect")
+	in.pipeline.nodes = append(in.pipeline.nodes, newSinkNode(in, sinkName, sink, defaultStageConfig()))
+	in.pipeline.mu.Unlock()
+
 	if err := in.pipeline.Run(ctx); err != nil {
 		return nil, err
 	}

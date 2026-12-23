@@ -317,6 +317,54 @@ func TestPipeline_AuditRegressions(t *testing.T) {
 		}
 	})
 
+	t.Run("Collect skips generated names already used by user", func(t *testing.T) {
+		p := New()
+		s := FromSlice(p, "_collect#1", []int{7, 8})
+		got, err := Collect(context.Background(), s)
+		if err != nil || len(got) != 2 {
+			t.Fatalf("want [7 8], nil; got %v, %v", got, err)
+		}
+	})
+
+	t.Run("concurrent Collect registers unique names and runs once", func(t *testing.T) {
+		p := New()
+		s := FromSlice(p, "src", []int{1, 2, 3})
+
+		start := make(chan struct{})
+		type result struct {
+			got []int
+			err error
+		}
+		results := make(chan result, 2)
+		for i := 0; i < 2; i++ {
+			go func() {
+				<-start
+				got, err := Collect(context.Background(), s)
+				results <- result{got, err}
+			}()
+		}
+		close(start)
+
+		var okCount, alreadyRunCount int
+		for i := 0; i < 2; i++ {
+			r := <-results
+			switch {
+			case r.err == nil:
+				okCount++
+				if len(r.got) != 3 {
+					t.Fatalf("want 3 items, got %v", r.got)
+				}
+			case errors.Is(r.err, ErrAlreadyRun):
+				alreadyRunCount++
+			default:
+				t.Fatalf("unexpected error: %v", r.err)
+			}
+		}
+		if okCount != 1 || alreadyRunCount != 1 {
+			t.Fatalf("want 1 success and 1 ErrAlreadyRun, got ok=%d alreadyRun=%d", okCount, alreadyRunCount)
+		}
+	})
+
 	t.Run("custom sink error after DrainTimeout still returns ErrDrainTimeout", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
